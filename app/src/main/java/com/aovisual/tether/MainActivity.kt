@@ -69,18 +69,20 @@ class MainActivity : Activity() {
     }
 
     private enum class State(val color: Int) {
-        IDLE(0xFF6B7280.toInt()),
-        READY(0xFF22C55E.toInt()),
-        WORKING(0xFFF59E0B.toInt()),
+        IDLE(0xFF8A7F77.toInt()),
+        READY(0xFF15CB98.toInt()),
+        WORKING(0xFFE47F05.toInt()),
         ERROR(0xFFEF4444.toInt())
     }
 
-    // Palette
-    private val BG = 0xFF0E0F13.toInt()
-    private val CARD = 0xFF1A1C23.toInt()
-    private val ACCENT = 0xFFFF6B35.toInt()
-    private val TEXT = 0xFFF3F4F6.toInt()
-    private val MUTED = 0xFF9CA3AF.toInt()
+    // Palette tirée du logo AO Visual : orange, brun, vert
+    private val BG = 0xFF100B08.toInt()
+    private val CARD = 0xFF1E1713.toInt()
+    private val ACCENT = 0xFFE47F05.toInt()
+    private val BROWN = 0xFF893300.toInt()
+    private val TEAL = 0xFF15CB98.toInt()
+    private val TEXT = 0xFFF8F4F0.toInt()
+    private val MUTED = 0xFFA89C93.toInt()
 
     private lateinit var usb: UsbManager
     private lateinit var screen: ScrollView
@@ -502,30 +504,26 @@ class MainActivity : Activity() {
         }
         screen.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // --- En-tête
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // --- Logo AO Visual (bannière)
+        val hero = ImageView(this).apply {
+            setImageResource(R.drawable.logo_ao)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(26).toFloat())
+                }
+            }
         }
-        header.addView(
-            TextView(this).apply {
-                text = "AO"
-                setTextColor(0xFFFFFFFF.toInt())
-                setTypeface(typeface, Typeface.BOLD)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                gravity = Gravity.CENTER
-                background = rounded(ACCENT, 16)
-            },
-            LinearLayout.LayoutParams(dp(52), dp(52))
-        )
+        root.addView(hero, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190)))
+
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, 0, 0)
+            setPadding(dp(4), dp(16), 0, 0)
         }
         titles.addView(label("AO Tether", 24f, TEXT, bold = true))
         titles.addView(label("Sony A7 III  →  ton téléphone", 13f, MUTED))
-        header.addView(titles)
-        root.addView(header)
+        root.addView(titles)
 
         // --- Carte d'état
         val statusCard = LinearLayout(this).apply {
@@ -548,8 +546,8 @@ class MainActivity : Activity() {
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             visibility = View.GONE
-            progressTintList = ColorStateList.valueOf(ACCENT)
-            progressBackgroundTintList = ColorStateList.valueOf(0xFF2A2D37.toInt())
+            progressTintList = ColorStateList.valueOf(TEAL)
+            progressBackgroundTintList = ColorStateList.valueOf(0xFF33281F.toInt())
         }
         statusCard.addView(
             progress,
@@ -581,7 +579,10 @@ class MainActivity : Activity() {
             setTextColor(0xFFFFFFFF.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setTypeface(typeface, Typeface.BOLD)
-            background = rounded(ACCENT, 18)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BL_TR,
+                intArrayOf(ACCENT, BROWN, TEAL)
+            ).apply { cornerRadius = dp(18).toFloat() }
             setOnClickListener { findCamera()?.let { startImport(it) } }
         }
         setImportEnabled(false)
