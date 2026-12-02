@@ -1,14 +1,21 @@
 package com.aovisual.tether
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Outline
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.mtp.MtpConstants
@@ -19,11 +26,24 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.text.TextUtils
+import android.util.Size
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.Button
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * AO Tether : branche le Sony A7 III en USB (mode MTP) et copie sur le téléphone
@@ -42,22 +62,45 @@ class MainActivity : Activity() {
         const val REQ_UNLOCK = 1
         const val PREFS = "tether"
         const val KEY_DONE = "imported"
+        const val KEY_LAST = "last_import"
         const val RELOCK_AFTER_MS = 60_000L
         const val FOLDER = "AO_Tether"
+        const val GALLERY_COUNT = 14
     }
 
+    private enum class State(val color: Int) {
+        IDLE(0xFF6B7280.toInt()),
+        READY(0xFF22C55E.toInt()),
+        WORKING(0xFFF59E0B.toInt()),
+        ERROR(0xFFEF4444.toInt())
+    }
+
+    // Palette
+    private val BG = 0xFF0E0F13.toInt()
+    private val CARD = 0xFF1A1C23.toInt()
+    private val ACCENT = 0xFFFF6B35.toInt()
+    private val TEXT = 0xFFF3F4F6.toInt()
+    private val MUTED = 0xFF9CA3AF.toInt()
+
     private lateinit var usb: UsbManager
-    private lateinit var root: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var logView: TextView
-    private lateinit var logScroll: ScrollView
+    private lateinit var screen: ScrollView
+    private lateinit var dot: View
+    private lateinit var statusTitle: TextView
+    private lateinit var statusDetail: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var progressText: TextView
+    private lateinit var statTotal: TextView
+    private lateinit var statSession: TextView
+    private lateinit var statLast: TextView
     private lateinit var importBtn: Button
-    private lateinit var resetBtn: Button
+    private lateinit var galleryRow: LinearLayout
+    private lateinit var galleryEmpty: TextView
 
     private var unlocked = false
     private var authInProgress = false
     private var leftAt = 0L
     private var autoImportPending = false
+    private var sessionCount = 0
 
     @Volatile
     private var busy = false
@@ -67,8 +110,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         usb = getSystemService(Context.USB_SERVICE) as UsbManager
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
         buildUi()
-        root.visibility = View.INVISIBLE
+        screen.visibility = View.INVISIBLE
 
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
@@ -114,7 +159,9 @@ class MainActivity : Activity() {
         authInProgress = false
         if (resultCode == RESULT_OK) {
             unlocked = true
-            root.visibility = View.VISIBLE
+            screen.visibility = View.VISIBLE
+            refreshStats()
+            loadRecent()
             refreshUsb()
         } else {
             finish()
@@ -125,17 +172,19 @@ class MainActivity : Activity() {
 
     private fun askUnlock() {
         unlocked = false
-        root.visibility = View.INVISIBLE
+        screen.visibility = View.INVISIBLE
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val intent = if (km.isDeviceSecure) {
             km.createConfirmDeviceCredentialIntent("AO Tether", "Déverrouille pour accéder à tes photos")
         } else null
         if (intent == null) {
             // Pas de code d'écran : on refuse d'ouvrir l'appli.
-            root.visibility = View.VISIBLE
-            setStatus("Active d'abord un code, un schéma ou une empreinte dans les réglages du téléphone.")
-            importBtn.isEnabled = false
-            resetBtn.isEnabled = false
+            screen.visibility = View.VISIBLE
+            setState(
+                State.ERROR, "Téléphone non protégé",
+                "Active d'abord un code, un schéma ou une empreinte dans les réglages du téléphone."
+            )
+            setImportEnabled(false)
             return
         }
         authInProgress = true
@@ -154,7 +203,7 @@ class MainActivity : Activity() {
                     if (granted && device != null && unlocked) {
                         runImport(device)
                     } else {
-                        setStatus("Autorisation USB refusée.")
+                        setState(State.ERROR, "Accès USB refusé", "Rebranche le boîtier et accepte l'autorisation.")
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> if (unlocked) refreshUsb()
@@ -174,17 +223,19 @@ class MainActivity : Activity() {
         usb.deviceList.values.firstOrNull { it.vendorId == SONY_VENDOR_ID }
 
     private fun refreshUsb() {
+        if (busy) return
         val camera = findCamera()
         if (camera == null) {
-            setStatus("Branche l'A7 III avec le câble USB-C.\nRéglage boîtier : Connexion USB = MTP.")
-            importBtn.isEnabled = false
-            resetBtn.isEnabled = true
+            setState(
+                State.IDLE, "Boîtier non connecté",
+                "Branche l'A7 III avec le câble USB-C.\nRéglage boîtier : Connexion USB = MTP."
+            )
+            setImportEnabled(false)
             autoImportPending = false
             return
         }
-        setStatus("Boîtier détecté : ${camera.productName ?: "Sony"}")
-        importBtn.isEnabled = !busy
-        resetBtn.isEnabled = true
+        setState(State.READY, "Boîtier connecté", camera.productName ?: "Sony")
+        setImportEnabled(true)
         if (autoImportPending) {
             autoImportPending = false
             startImport(camera)
@@ -210,16 +261,21 @@ class MainActivity : Activity() {
     private fun runImport(camera: UsbDevice) {
         if (busy) return
         busy = true
-        ui { importBtn.isEnabled = false }
+        setImportEnabled(false)
         Thread {
             try {
                 doImport(camera)
             } catch (e: Exception) {
-                log("Erreur : ${e.message}")
-                setStatus("Import interrompu.")
+                setState(State.ERROR, "Import interrompu", e.message ?: "Erreur inconnue")
             } finally {
                 busy = false
-                ui { importBtn.isEnabled = findCamera() != null }
+                ui {
+                    progress.visibility = View.GONE
+                    progressText.visibility = View.GONE
+                    setImportEnabled(findCamera() != null)
+                    refreshStats()
+                }
+                loadRecent()
             }
         }.start()
     }
@@ -227,20 +283,20 @@ class MainActivity : Activity() {
     private fun doImport(camera: UsbDevice) {
         val conn = usb.openDevice(camera)
         if (conn == null) {
-            setStatus("Impossible d'ouvrir le boîtier. Débranche et rebranche le câble.")
+            setState(State.ERROR, "Boîtier inaccessible", "Débranche et rebranche le câble.")
             return
         }
         val mtp = MtpDevice(camera)
         if (!mtp.open(conn)) {
             conn.close()
-            setStatus("Le boîtier ne répond pas en MTP. Vérifie : Connexion USB = MTP.")
+            setState(State.ERROR, "Le boîtier ne répond pas", "Vérifie le réglage : Connexion USB = MTP.")
             return
         }
         try {
-            setStatus("Lecture de la carte…")
+            setState(State.WORKING, "Lecture de la carte…", "Recherche des nouvelles photos")
             val storages = mtp.storageIds
             if (storages == null || storages.isEmpty()) {
-                setStatus("Aucune carte trouvée dans le boîtier.")
+                setState(State.ERROR, "Aucune carte trouvée", "Vérifie que la carte est dans le boîtier.")
                 return
             }
 
@@ -252,25 +308,49 @@ class MainActivity : Activity() {
                 }
             }
             if (todo.isEmpty()) {
-                setStatus("Rien de nouveau : tout est déjà importé.")
+                setState(State.READY, "Tout est à jour", "Aucune nouvelle photo sur la carte.")
                 return
             }
             todo.sortBy { it.second.name }
 
+            ui {
+                progress.max = todo.size
+                progress.progress = 0
+                progress.visibility = View.VISIBLE
+                progressText.visibility = View.VISIBLE
+                progressText.text = "0 / ${todo.size}"
+            }
+
             var ok = 0
+            var failed = 0
             for ((i, item) in todo.withIndex()) {
                 val (handle, info) = item
-                setStatus("Copie ${i + 1}/${todo.size} : ${info.name}")
+                setState(State.WORKING, "Copie en cours…", info.name ?: "")
                 if (copyOne(mtp, handle, info)) {
                     done.add(key(info))
                     prefs().edit().putStringSet(KEY_DONE, HashSet(done)).apply()
                     ok++
+                    sessionCount++
                 } else {
-                    log("Échec : ${info.name}")
+                    failed++
+                }
+                ui {
+                    progress.progress = i + 1
+                    progressText.text = "${i + 1} / ${todo.size}"
                 }
             }
-            setStatus("Terminé : $ok/${todo.size} photos copiées.\nJPEG dans Images/$FOLDER, RAW dans Téléchargements/$FOLDER.")
-            log("Import terminé : $ok/${todo.size}")
+            prefs().edit().putLong(KEY_LAST, System.currentTimeMillis()).apply()
+            if (failed == 0) {
+                setState(
+                    State.READY, "Terminé : $ok photos copiées",
+                    "JPEG dans Images › $FOLDER\nRAW dans Fichiers › Téléchargements › $FOLDER"
+                )
+            } else {
+                setState(
+                    State.ERROR, "$ok copiées, $failed en échec",
+                    "Relance l'import pour réessayer les photos manquantes."
+                )
+            }
         } finally {
             mtp.close()
         }
@@ -351,65 +431,266 @@ class MainActivity : Activity() {
 
     private fun prefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    // ---------------------------------------------------------------- galerie + stats
+
+    private fun refreshStats() {
+        statTotal.text = prefs().getStringSet(KEY_DONE, emptySet())!!.size.toString()
+        statSession.text = sessionCount.toString()
+        val last = prefs().getLong(KEY_LAST, 0L)
+        statLast.text = if (last == 0L) "—"
+        else SimpleDateFormat("dd/MM HH:mm", Locale.FRANCE).format(Date(last))
+    }
+
+    /** Affiche les dernières photos JPEG déjà importées par l'appli. */
+    private fun loadRecent() {
+        Thread {
+            val thumbs = ArrayList<Bitmap>()
+            try {
+                val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf("Pictures/$FOLDER%"),
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                )?.use { c ->
+                    while (c.moveToNext() && thumbs.size < GALLERY_COUNT) {
+                        val uri = ContentUris.withAppendedId(collection, c.getLong(0))
+                        try {
+                            thumbs.add(contentResolver.loadThumbnail(uri, Size(320, 320), null))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            ui {
+                galleryRow.removeAllViews()
+                if (thumbs.isEmpty()) {
+                    galleryEmpty.visibility = View.VISIBLE
+                } else {
+                    galleryEmpty.visibility = View.GONE
+                    for (b in thumbs) galleryRow.addView(thumbView(b))
+                }
+            }
+        }.start()
+    }
+
+    private fun thumbView(bitmap: Bitmap): ImageView = ImageView(this).apply {
+        setImageBitmap(bitmap)
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(14).toFloat())
+            }
+        }
+        layoutParams = LinearLayout.LayoutParams(dp(112), dp(112)).apply { rightMargin = dp(8) }
+    }
+
     // ---------------------------------------------------------------- interface
 
     private fun buildUi() {
-        val pad = dp(20)
-        root = LinearLayout(this).apply {
+        screen = ScrollView(this).apply {
+            setBackgroundColor(BG)
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad * 2, pad, pad)
+            setPadding(dp(20), dp(36), dp(20), dp(28))
         }
-        root.addView(TextView(this).apply {
-            text = "AO Tether"
-            textSize = 26f
-            setTypeface(typeface, Typeface.BOLD)
-        })
-        status = TextView(this).apply {
-            textSize = 16f
-            setPadding(0, dp(12), 0, dp(12))
-        }
-        root.addView(status)
+        screen.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // --- En-tête
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "AO"
+                setTextColor(0xFFFFFFFF.toInt())
+                setTypeface(typeface, Typeface.BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                gravity = Gravity.CENTER
+                background = rounded(ACCENT, 16)
+            },
+            LinearLayout.LayoutParams(dp(52), dp(52))
+        )
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        titles.addView(label("AO Tether", 24f, TEXT, bold = true))
+        titles.addView(label("Sony A7 III  →  ton téléphone", 13f, MUTED))
+        header.addView(titles)
+        root.addView(header)
+
+        // --- Carte d'état
+        val statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 22)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        dot = View(this)
+        statusRow.addView(dot, LinearLayout.LayoutParams(dp(12), dp(12)).apply { rightMargin = dp(12) })
+        statusTitle = label("", 19f, TEXT, bold = true)
+        statusRow.addView(statusTitle)
+        statusCard.addView(statusRow)
+
+        statusDetail = label("", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) }
+        statusCard.addView(statusDetail)
+
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(0xFF2A2D37.toInt())
+        }
+        statusCard.addView(
+            progress,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10)).apply { topMargin = dp(16) }
+        )
+        progressText = label("", 13f, MUTED).apply {
+            visibility = View.GONE
+            gravity = Gravity.END
+            setPadding(0, dp(6), 0, 0)
+        }
+        statusCard.addView(progressText)
+        root.addView(statusCard, spaced(top = 22))
+
+        // --- Compteurs
+        val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        statTotal = label("0", 22f, TEXT, bold = true)
+        statSession = label("0", 22f, TEXT, bold = true)
+        statLast = label("—", 17f, TEXT, bold = true)
+        stats.addView(statCard(statTotal, "Photos importées"), statWeight(first = true))
+        stats.addView(statCard(statSession, "Cette session"), statWeight())
+        stats.addView(statCard(statLast, "Dernier import"), statWeight(last = true))
+        root.addView(stats, spaced(top = 12))
+
+        // --- Bouton principal
         importBtn = Button(this).apply {
             text = "Importer les nouvelles photos"
-            isEnabled = false
+            isAllCaps = false
+            stateListAnimator = null
+            setTextColor(0xFFFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = rounded(ACCENT, 18)
             setOnClickListener { findCamera()?.let { startImport(it) } }
         }
-        root.addView(importBtn)
+        setImportEnabled(false)
+        root.addView(importBtn, spaced(top = 22, height = 58))
 
-        resetBtn = Button(this).apply {
-            text = "Oublier l'historique (tout réimporter)"
-            setOnClickListener {
-                prefs().edit().remove(KEY_DONE).apply()
-                log("Historique effacé : la prochaine fois, tout sera recopié.")
-            }
+        // --- Galerie
+        root.addView(label("Dernières photos", 17f, TEXT, bold = true), spaced(top = 30))
+        galleryEmpty = label(
+            "Les photos importées apparaîtront ici.",
+            14f, MUTED
+        ).apply {
+            background = rounded(CARD, 18)
+            setPadding(dp(18), dp(28), dp(18), dp(28))
+            gravity = Gravity.CENTER
         }
-        root.addView(resetBtn)
+        root.addView(galleryEmpty, spaced(top = 12))
+        galleryRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val scroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(galleryRow)
+        }
+        root.addView(scroller, spaced(top = 12))
 
-        logView = TextView(this).apply {
-            textSize = 13f
-            setPadding(0, dp(12), 0, 0)
-        }
-        logScroll = ScrollView(this).apply { addView(logView) }
+        // --- Historique
         root.addView(
-            logScroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+            label("Oublier l'historique", 13f, MUTED).apply {
+                gravity = Gravity.CENTER
+                paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                setPadding(0, dp(28), 0, dp(8))
+                setOnClickListener { confirmReset() }
+            },
+            spaced(top = 8)
         )
-        setContentView(root)
+
+        setContentView(screen)
+        setState(State.IDLE, "Boîtier non connecté", "")
+    }
+
+    private fun confirmReset() {
+        AlertDialog.Builder(this)
+            .setTitle("Oublier l'historique ?")
+            .setMessage("La prochaine fois, toutes les photos de la carte seront recopiées.")
+            .setPositiveButton("Oublier") { _, _ ->
+                prefs().edit().remove(KEY_DONE).apply()
+                refreshStats()
+                Toast.makeText(this, "Historique effacé", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun statCard(valueView: TextView, caption: String): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = rounded(CARD, 18)
+            setPadding(dp(8), dp(16), dp(8), dp(14))
+            valueView.gravity = Gravity.CENTER
+            valueView.maxLines = 1
+            valueView.ellipsize = TextUtils.TruncateAt.END
+            addView(valueView)
+            addView(label(caption, 11.5f, MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+
+    private fun statWeight(first: Boolean = false, last: Boolean = false) =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = if (first) 0 else dp(5)
+            rightMargin = if (last) 0 else dp(5)
+        }
+
+    private fun spaced(top: Int, height: Int = ViewGroup.LayoutParams.WRAP_CONTENT) =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            if (height > 0) dp(height) else height
+        ).apply { topMargin = dp(top) }
+
+    private fun label(text: String, sp: Float, color: Int, bold: Boolean = false) =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+
+    private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+    }
+
+    private fun setImportEnabled(enabled: Boolean) = ui {
+        importBtn.isEnabled = enabled
+        importBtn.alpha = if (enabled) 1f else 0.35f
+    }
+
+    private fun setState(state: State, title: String, detail: String) = ui {
+        dot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(state.color)
+        }
+        statusTitle.text = title
+        statusDetail.text = detail
+        statusDetail.visibility = if (detail.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun ui(block: () -> Unit) = runOnUiThread(block)
-
-    private fun setStatus(text: String) = ui { status.text = text }
-
-    private fun log(line: String) = ui {
-        logView.append(line + "\n")
-        logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
-    }
 }
