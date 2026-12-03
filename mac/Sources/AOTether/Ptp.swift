@@ -64,7 +64,7 @@ private func le16(_ d: Data, _ o: Int) -> UInt16 {
 }
 
 /// Garantit qu'une continuation n'est reprise qu'une seule fois (réponse ou délai dépassé).
-private final class Once {
+private final class Once: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     func take() -> Bool {

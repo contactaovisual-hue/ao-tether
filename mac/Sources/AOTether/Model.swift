@@ -131,6 +131,7 @@ final class Model: NSObject, ObservableObject, ICDeviceBrowserDelegate, ICCamera
     func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {}
     func deviceDidBecomeReady(_ device: ICDevice) {}
     func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {}
+    func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {}
     func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
     func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}
     func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {}
