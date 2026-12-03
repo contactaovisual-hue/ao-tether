@@ -383,23 +383,31 @@ class MainActivity : Activity() {
     private fun listFiles(mtp: MtpDevice, storage: Int): List<Pair<Int, MtpObjectInfo>> {
         val files = ArrayList<Pair<Int, MtpObjectInfo>>()
         val seen = HashSet<Int>()
-        val folders = ArrayDeque<Int>()
 
-        // 0xFFFFFFFF (= -1) désigne la racine en MTP ; certains boîtiers préfèrent 0.
-        var rootHandles = mtp.getObjectHandles(storage, 0, -1)
-        if (rootHandles == null || rootHandles.isEmpty()) {
-            rootHandles = mtp.getObjectHandles(storage, 0, 0)
+        fun consider(h: Int) {
+            if (!seen.add(h)) return
+            val info = try { mtp.getObjectInfo(h) } catch (e: Exception) { null } ?: return
+            if (info.format != MtpConstants.FORMAT_ASSOCIATION) files.add(h to info)
         }
-        rootHandles?.forEach { folders.add(it) }
 
+        // Méthode 1 : tous les objets de la carte d'un coup (dossiers inclus, quelle que soit la profondeur).
+        val all = try { mtp.getObjectHandles(storage, 0, 0) } catch (e: Exception) { null }
+        all?.forEach { consider(it) }
+
+        // Méthode 2 : parcours dossier par dossier depuis la racine (0xFFFFFFFF), au cas où la méthode 1 est incomplète.
+        val folders = ArrayDeque<Int>()
+        val rootHandles = try { mtp.getObjectHandles(storage, 0, -1) } catch (e: Exception) { null }
+        rootHandles?.forEach { folders.add(it) }
+        val visited = HashSet<Int>()
         while (folders.isNotEmpty()) {
             val h = folders.removeFirst()
-            if (!seen.add(h)) continue
-            val info = mtp.getObjectInfo(h) ?: continue
+            if (!visited.add(h)) continue
+            val info = try { mtp.getObjectInfo(h) } catch (e: Exception) { null } ?: continue
             if (info.format == MtpConstants.FORMAT_ASSOCIATION) {
-                mtp.getObjectHandles(storage, 0, h)?.forEach { folders.add(it) }
+                val kids = try { mtp.getObjectHandles(storage, 0, h) } catch (e: Exception) { null }
+                kids?.forEach { folders.add(it) }
             } else {
-                files.add(h to info)
+                consider(h)
             }
         }
         return files
