@@ -11,8 +11,8 @@ android {
         applicationId = "com.aovisual.tether"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.0"
+        versionCode = 5
+        versionName = "2.0.1"
     }
 
     // Clé de signature fixe : les mises à jour s'installent par-dessus l'ancienne version.

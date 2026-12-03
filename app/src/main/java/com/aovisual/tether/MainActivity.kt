@@ -308,13 +308,30 @@ class MainActivity : Activity() {
 
             val done = prefs().getStringSet(KEY_DONE, emptySet())!!.toMutableSet()
             val todo = ArrayList<Pair<Int, MtpObjectInfo>>()
+            var totalFiles = 0
+            var photoCount = 0
             for (storage in storages) {
                 for ((handle, info) in listFiles(mtp, storage)) {
-                    if (isPhoto(info.name) && key(info) !in done) todo.add(handle to info)
+                    totalFiles++
+                    if (isPhoto(info.name)) {
+                        photoCount++
+                        if (key(info) !in done) todo.add(handle to info)
+                    }
                 }
             }
             if (todo.isEmpty()) {
-                setState(State.READY, "Tout est à jour", "Aucune nouvelle photo sur la carte.")
+                if (photoCount == 0) {
+                    setState(
+                        State.ERROR, "Aucune photo trouvée",
+                        "Carte(s) lue(s) : ${storages.size}, fichiers vus : $totalFiles. " +
+                            "Si la carte contient des photos, envoie-moi cette capture d'écran."
+                    )
+                } else {
+                    setState(
+                        State.READY, "Tout est à jour",
+                        "Les $photoCount photos de la carte ont déjà été importées."
+                    )
+                }
                 return
             }
             todo.sortBy { it.second.name }

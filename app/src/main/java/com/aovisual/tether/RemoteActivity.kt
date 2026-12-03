@@ -564,15 +564,24 @@ class RemoteActivity : Activity() {
         card.addView(row)
         statusDetail = label("", 13f, MUTED).apply { setPadding(0, dp(8), 0, 0) }
         card.addView(statusDetail)
-        card.addView(
+        val links = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        links.addView(
             label("Réessayer la connexion", 13f, TEAL).apply {
-                setPadding(0, dp(10), 0, 0)
+                setPadding(0, dp(12), dp(20), dp(4))
                 paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
                 setOnClickListener {
                     if (!running) connect()
                 }
             }
         )
+        links.addView(
+            label("Copier le journal", 13f, TEAL).apply {
+                setPadding(0, dp(12), 0, dp(4))
+                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+                setOnClickListener { copyLog() }
+            }
+        )
+        card.addView(links)
         root.addView(card, spaced(top = 18))
 
         // Moniteur

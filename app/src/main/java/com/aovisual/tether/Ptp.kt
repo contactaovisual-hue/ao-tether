@@ -88,15 +88,36 @@ class PtpUsb(
     private var sessionOpen = false
     private val readBuf = ByteArray(16384)
 
+    private fun clearHalt(c: UsbDeviceConnection, ep: UsbEndpoint?) {
+        if (ep == null) return
+        // CLEAR_FEATURE(ENDPOINT_HALT) sur l'endpoint
+        val r = c.controlTransfer(0x02, 0x01, 0, ep.address, null, 0, 1000)
+        log("clearHalt 0x${Integer.toHexString(ep.address)} : $r")
+    }
+
     fun open() {
         var chosen: UsbInterface? = null
         var chosenIn: UsbEndpoint? = null
         var chosenOut: UsbEndpoint? = null
-        // Priorité à la classe 6 (Still Image), sinon toute interface avec deux endpoints bulk.
+        log(
+            "USB : ${device.productName ?: "?"} VID 0x${Integer.toHexString(device.vendorId)} " +
+                "PID 0x${Integer.toHexString(device.productId)}, ${device.interfaceCount} interface(s)"
+        )
+        val classes = ArrayList<Int>()
+        for (i in 0 until device.interfaceCount) {
+            val itf = device.getInterface(i)
+            classes.add(itf.interfaceClass)
+            log(
+                "  interface ${itf.id} : classe ${itf.interfaceClass}/${itf.interfaceSubclass}/" +
+                    "${itf.interfaceProtocol}, ${itf.endpointCount} endpoints"
+            )
+        }
+        // Classe 6 (Still Image / PTP), sinon classe propriétaire 0xFF. Jamais le stockage de masse.
         for (pass in 0..1) {
             for (i in 0 until device.interfaceCount) {
                 val itf = device.getInterface(i)
                 if (pass == 0 && itf.interfaceClass != 6) continue
+                if (pass == 1 && itf.interfaceClass != 0xFF) continue
                 var ein: UsbEndpoint? = null
                 var eout: UsbEndpoint? = null
                 for (e in 0 until itf.endpointCount) {
@@ -112,7 +133,12 @@ class PtpUsb(
             }
             if (chosen != null) break
         }
-        if (chosen == null) throw PtpException("Aucune interface PTP trouvée sur le boîtier")
+        if (chosen == null) {
+            throw PtpException(
+                "Aucune interface PTP sur le boîtier (classes USB : ${classes.joinToString()}). " +
+                    "Mets Connexion USB sur PC Remote, puis débranche et rebranche."
+            )
+        }
         val c = usb.openDevice(device) ?: throw PtpException("Impossible d'ouvrir le boîtier en USB")
         if (!c.claimInterface(chosen, true)) {
             c.close()
@@ -122,8 +148,13 @@ class PtpUsb(
         intf = chosen
         epIn = chosenIn
         epOut = chosenOut
-        log("USB : interface ${chosen.id} classe ${chosen.interfaceClass}, " +
-            "bulk in 0x${Integer.toHexString(chosenIn!!.address)} out 0x${Integer.toHexString(chosenOut!!.address)}")
+        log(
+            "USB : interface ${chosen.id} retenue, bulk in 0x${Integer.toHexString(chosenIn!!.address)} " +
+                "(paquet ${chosenIn.maxPacketSize}), out 0x${Integer.toHexString(chosenOut!!.address)} " +
+                "(paquet ${chosenOut.maxPacketSize})"
+        )
+        clearHalt(c, chosenIn)
+        clearHalt(c, chosenOut)
     }
 
     fun close() {
@@ -165,8 +196,19 @@ class PtpUsb(
         bb.putInt(myTid)
         for (p in params) bb.putInt(p)
         val out = bb.array()
-        val w = c.bulkTransfer(epOut, out, out.size, 5000)
-        if (w != out.size) throw PtpException("Écriture USB échouée (0x${Integer.toHexString(op)})")
+        var w = c.bulkTransfer(epOut, out, out.size, 5000)
+        if (w != out.size) {
+            log("Écriture USB 0x${Integer.toHexString(op)} : résultat $w, nouvel essai après clearHalt")
+            clearHalt(c, epOut)
+            clearHalt(c, epIn)
+            w = c.bulkTransfer(epOut, out, out.size, 5000)
+        }
+        if (w != out.size) {
+            throw PtpException(
+                "Le boîtier ne répond pas à la commande 0x${Integer.toHexString(op)} (résultat $w). " +
+                    "Vérifie Connexion USB = PC Remote, puis débranche et rebranche le câble."
+            )
+        }
 
         var data: ByteArray? = null
         while (true) {
