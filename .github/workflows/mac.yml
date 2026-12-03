@@ -1,0 +1,24 @@
+name: Build Mac
+on:
+  push:
+    paths:
+      - 'mac/**'
+      - '.github/workflows/mac.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler l'appli Mac
+        run: bash mac/build-app.sh
+      - name: Archive
+        run: ditto -c -k --keepParent "mac/build/AO Tether.app" AO-Tether-Mac.zip
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mac-latest --yes --cleanup-tag || true
+          gh release create mac-latest AO-Tether-Mac.zip --title "AO Tether Mac" --notes "Appli Mac : dezipper, clic droit sur AO Tether puis Ouvrir"
