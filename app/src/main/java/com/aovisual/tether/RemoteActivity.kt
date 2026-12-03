@@ -86,6 +86,8 @@ class RemoteActivity : Activity() {
     private lateinit var importSelBtn: Button
     private lateinit var importAllBtn: Button
     private lateinit var selectAllBtn: Button
+    private lateinit var sendClientBtn: Button
+    private lateinit var deliveryLabel: TextView
     private lateinit var deleteBtn: TextView
     private lateinit var historyView: TextView
     private lateinit var logView: TextView
@@ -147,10 +149,14 @@ class RemoteActivity : Activity() {
         Lock.touch()
         refreshPending()
         refreshHistory()
+        Delivery.logger = { log(it) }
+        Delivery.onChange = { ui { updateDeliveryLabel() } }
+        updateDeliveryLabel()
         connect()
     }
 
     override fun onStop() {
+        Delivery.onChange = null
         running = false
         try {
             worker?.join(1500)
@@ -310,6 +316,7 @@ class RemoteActivity : Activity() {
             if (f != null) {
                 log("Photo en attente : ${f.name}")
                 ui { refreshPending() }
+                if (Delivery.load(this).auto) Delivery.enqueue(this, f)
             }
             cam.refreshProps()
             if (f == null) break
@@ -400,6 +407,8 @@ class RemoteActivity : Activity() {
         importAllBtn.alpha = if (total == 0) 0.35f else 1f
         selectAllBtn.text = if (total > 0 && selected.size == total) "Tout désélectionner" else "Tout sélectionner"
         selectAllBtn.alpha = if (total == 0) 0.35f else 1f
+        sendClientBtn.text = "Envoyer au client (${selected.size})"
+        sendClientBtn.alpha = if (selected.isEmpty()) 0.35f else 1f
         deleteBtn.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -587,6 +596,7 @@ class RemoteActivity : Activity() {
         logView.text = logLines.toList().takeLast(40).joinToString("\n")
         refreshPending()
         refreshHistory()
+        updateDeliveryLabel()
     }
 
     private fun isLandscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -622,6 +632,20 @@ class RemoteActivity : Activity() {
                 refreshPending()
             }
         }
+        deliveryLabel = label("", 12f, TEAL).apply { setPadding(0, dp(4), 0, dp(4)) }
+        sendClientBtn = actionButton("Envoyer au client (0)", filled = false).apply {
+            setOnClickListener {
+                if (selected.isEmpty()) {
+                    Toast.makeText(this@RemoteActivity, "Coche d'abord des photos", Toast.LENGTH_SHORT).show()
+                } else if (Delivery.load(this@RemoteActivity).mode == "off") {
+                    Toast.makeText(this@RemoteActivity, "Règle d'abord la Livraison client", Toast.LENGTH_SHORT).show()
+                } else {
+                    selectedFiles().forEach { Delivery.enqueue(this@RemoteActivity, it) }
+                    Toast.makeText(this@RemoteActivity, "Envoi au client lancé", Toast.LENGTH_SHORT).show()
+                    updateDeliveryLabel()
+                }
+            }
+        }
         importSelBtn = actionButton("Importer la sélection (0)", filled = true).apply {
             setOnClickListener {
                 if (selected.isEmpty()) {
@@ -648,6 +672,15 @@ class RemoteActivity : Activity() {
             background = rounded(CARD, 14)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
+    }
+
+    private fun updateDeliveryLabel() {
+        deliveryLabel.text = Delivery.statusText(this)
+    }
+
+    private fun openDelivery() {
+        Lock.touch()
+        startActivity(Intent(this, DeliveryActivity::class.java))
     }
 
     private fun linkLabel(text: String, onClick: () -> Unit) = label(text, 13f, TEAL).apply {
@@ -694,15 +727,20 @@ class RemoteActivity : Activity() {
         // Droite : liste d'attente + actions
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         right.addView(pendingTitle)
+        val dl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        dl.addView(deliveryLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        dl.addView(linkLabel("Réglages") { openDelivery() })
+        right.addView(dl)
         val sv = ScrollView(this).apply { overScrollMode = View.OVER_SCROLL_NEVER }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         list.addView(pendingEmpty, spaced(top = 8))
         list.addView(pendingBox, spaced(top = 8))
         sv.addView(list)
         right.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        right.addView(selectAllBtn, spaced(top = 6, height = 44))
-        right.addView(importSelBtn, spaced(top = 6, height = 44))
-        right.addView(importAllBtn, spaced(top = 6, height = 44))
+        right.addView(selectAllBtn, spaced(top = 6, height = 40))
+        right.addView(sendClientBtn, spaced(top = 6, height = 40))
+        right.addView(importSelBtn, spaced(top = 6, height = 40))
+        right.addView(importAllBtn, spaced(top = 6, height = 40))
         right.addView(deleteBtn, spaced(top = 0))
         root.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2f).apply {
             leftMargin = dp(14)
@@ -754,9 +792,12 @@ class RemoteActivity : Activity() {
         root.addView(infoSub, spaced(top = 4))
 
         root.addView(pendingTitle, spaced(top = 26))
+        root.addView(deliveryLabel, spaced(top = 2))
+        root.addView(linkLabel("Livraison client : réglages") { openDelivery() }.apply { setPadding(0, dp(4), 0, dp(4)) })
         root.addView(pendingEmpty, spaced(top = 10))
         root.addView(pendingBox, spaced(top = 10))
         root.addView(selectAllBtn, spaced(top = 8, height = 52))
+        root.addView(sendClientBtn, spaced(top = 8, height = 52))
         root.addView(importSelBtn, spaced(top = 8, height = 52))
         root.addView(importAllBtn, spaced(top = 8, height = 52))
         root.addView(deleteBtn, spaced(top = 4))

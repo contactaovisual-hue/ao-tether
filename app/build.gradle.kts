@@ -42,3 +42,9 @@ android {
         jvmTarget = "17"
     }
 }
+
+dependencies {
+    // Envoi vers le client : FTP / FTPS (commons-net) et SFTP (JSch)
+    implementation("commons-net:commons-net:3.10.0")
+    implementation("com.github.mwiede:jsch:0.2.20")
+}

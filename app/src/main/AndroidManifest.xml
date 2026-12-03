@@ -29,6 +29,9 @@
                 android:resource="@xml/device_filter" />
         </activity>
         <activity
+            android:name=".DeliveryActivity"
+            android:exported="false" />
+        <activity
             android:name=".RemoteActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
