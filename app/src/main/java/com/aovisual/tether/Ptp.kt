@@ -86,7 +86,7 @@ class PtpUsb(
     private var epOut: UsbEndpoint? = null
     private var tid = 0
     private var sessionOpen = false
-    private val readBuf = ByteArray(65536)
+    private val readBuf = ByteArray(16384)
 
     private fun clearHalt(c: UsbDeviceConnection, ep: UsbEndpoint?) {
         if (ep == null) return
@@ -449,7 +449,7 @@ class SonyCamera(private val ptp: PtpUsb, private val log: (String) -> Unit) {
 
     // ------------------------------------------------------------ live view et photos
 
-    private var liveDirect = true
+    private var liveDirect = false
 
     fun liveView(): ByteArray? {
         // Chemin rapide : un seul échange USB par image (sans GetObjectInfo).

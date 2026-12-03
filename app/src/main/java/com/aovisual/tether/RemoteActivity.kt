@@ -120,6 +120,7 @@ class RemoteActivity : Activity() {
         window.navigationBarColor = BG
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
+        setState(State.IDLE, "Boîtier non connecté", "")
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PERM)
@@ -270,16 +271,17 @@ class RemoteActivity : Activity() {
                     }
                 } else {
                     liveFails++
-                    if (liveFails == 1 || liveFails % 40 == 0) {
+                    if (liveFails == 30 || liveFails % 200 == 0) {
                         log("Live view indisponible (code 0x${Integer.toHexString(cam.lastLiveCode)}), nouvel essai…")
                     }
-                    if (liveFails == 3) {
+                    if (liveFails == 60) {
                         setState(
                             State.READY, "Connecté : ${cam.model}",
                             "Pas d'image en direct pour l'instant. Reste en mode photo (pas en lecture ni dans les menus)."
                         )
                     }
-                    Thread.sleep(400)
+                    // Une image « pas prête » est normale : on réessaie tout de suite.
+                    Thread.sleep(if (liveFails < 30) 8L else 300L)
                 }
             }
         } catch (e: NotRemoteModeException) {
@@ -660,7 +662,6 @@ class RemoteActivity : Activity() {
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         } else View.SYSTEM_UI_FLAG_VISIBLE
-        setState(State.IDLE, "Boîtier non connecté", "")
     }
 
     private fun buildLandscape() {
