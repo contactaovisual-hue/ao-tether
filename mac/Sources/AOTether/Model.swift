@@ -23,6 +23,7 @@ final class Model: NSObject, ObservableObject, ICDeviceBrowserDelegate, ICCamera
     @Published var history: [String] = []
     @Published var logText = ""
 
+    var delivery: Delivery?
     private var browser: ICDeviceBrowser?
     private var camera: ICCameraDevice?
     private var running = false
@@ -230,7 +231,11 @@ final class Model: NSObject, ObservableObject, ICDeviceBrowserDelegate, ICCamera
             guardN += 1
             setState(.working, "Réception d'une photo…", "")
             let f = try await sony.fetchShot(into: pendingDir)
-            if let f = f { log("Photo en attente : \(f.lastPathComponent)"); ui { self.refreshPending() } }
+            if let f = f {
+                log("Photo en attente : \(f.lastPathComponent)")
+                ui { self.refreshPending() }
+                if let d = delivery, d.config.auto { d.enqueue(f) }
+            }
             try await sony.refreshProps()
             if f == nil { break }
         }

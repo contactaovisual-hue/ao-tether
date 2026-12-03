@@ -11,6 +11,8 @@ private let muted = Color(red: 0xA8 / 255, green: 0x9C / 255, blue: 0x93 / 255)
 
 struct ContentView: View {
     @EnvironmentObject var m: Model
+    @EnvironmentObject var d: Delivery
+    @State private var showDelivery = false
     @State private var confirmDelete = false
 
     private var dotColor: Color {
@@ -65,6 +67,12 @@ struct ContentView: View {
     private var queue: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("En attente d'import (\(m.pending.count))").font(.title3.bold()).foregroundColor(.white)
+            HStack {
+                Text(d.statusText).font(.caption).foregroundColor(teal)
+                Spacer()
+                Button("Livraison client : réglages") { showDelivery = true }.buttonStyle(.link).foregroundColor(teal)
+            }
+            .sheet(isPresented: $showDelivery) { DeliverySheet().environmentObject(d) }
             ScrollView {
                 VStack(spacing: 8) {
                     if m.pending.isEmpty {
@@ -80,6 +88,9 @@ struct ContentView: View {
             actionButton(m.selected.count == m.pending.count && !m.pending.isEmpty ? "Tout désélectionner" : "Tout sélectionner", filled: false) {
                 m.toggleSelectAll()
             }.disabled(m.pending.isEmpty)
+            actionButton("Envoyer au client (\(m.selected.count))", filled: false) {
+                m.pending.filter { m.selected.contains($0.id) }.forEach { d.enqueue($0.url) }
+            }.disabled(m.selected.isEmpty || d.config.mode == "off")
             actionButton("Importer la sélection (\(m.selected.count))", filled: true) { m.importSelected() }
                 .disabled(m.selected.isEmpty)
             actionButton("Tout importer", filled: false) { m.importAll() }.disabled(m.pending.isEmpty)
