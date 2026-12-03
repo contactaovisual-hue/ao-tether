@@ -139,7 +139,10 @@ class MainActivity : Activity() {
         super.onStart()
         if (authInProgress) return
         val expired = SystemClock.elapsedRealtime() - leftAt > RELOCK_AFTER_MS
-        if (!unlocked || expired) askUnlock() else refreshUsb()
+        if (!unlocked || expired) askUnlock() else {
+            Lock.touch()
+            refreshUsb()
+        }
     }
 
     override fun onStop() {
@@ -161,6 +164,7 @@ class MainActivity : Activity() {
         authInProgress = false
         if (resultCode == RESULT_OK) {
             unlocked = true
+            Lock.touch()
             screen.visibility = View.VISIBLE
             refreshStats()
             loadRecent()
@@ -291,7 +295,7 @@ class MainActivity : Activity() {
         val mtp = MtpDevice(camera)
         if (!mtp.open(conn)) {
             conn.close()
-            setState(State.ERROR, "Le boîtier ne répond pas", "Vérifie le réglage : Connexion USB = MTP.")
+            setState(State.ERROR, "Le boîtier ne répond pas", "Vérifie : Connexion USB = MTP (ou utilise le Mode Remote si le boîtier est en PC Remote).")
             return
         }
         try {
@@ -587,6 +591,24 @@ class MainActivity : Activity() {
         }
         setImportEnabled(false)
         root.addView(importBtn, spaced(top = 22, height = 58))
+
+        val remoteBtn = Button(this).apply {
+            text = "Mode Remote : moniteur + photos en attente"
+            isAllCaps = false
+            stateListAnimator = null
+            setTextColor(TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            background = GradientDrawable().apply {
+                setColor(0x00000000)
+                setStroke(dp(2), ACCENT)
+                cornerRadius = dp(18).toFloat()
+            }
+            setOnClickListener {
+                Lock.touch()
+                startActivity(Intent(this@MainActivity, RemoteActivity::class.java))
+            }
+        }
+        root.addView(remoteBtn, spaced(top = 10, height = 54))
 
         // --- Galerie
         root.addView(label("Dernières photos", 17f, TEXT, bold = true), spaced(top = 30))
