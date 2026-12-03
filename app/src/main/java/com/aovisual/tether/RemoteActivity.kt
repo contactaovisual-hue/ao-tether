@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Outline
@@ -30,6 +31,7 @@ import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -83,9 +85,20 @@ class RemoteActivity : Activity() {
     private lateinit var pendingEmpty: TextView
     private lateinit var importSelBtn: Button
     private lateinit var importAllBtn: Button
+    private lateinit var selectAllBtn: Button
     private lateinit var deleteBtn: TextView
     private lateinit var historyView: TextView
     private lateinit var logView: TextView
+
+    private var lastState = State.IDLE
+    private var lastTitle = "Boîtier non connecté"
+    private var lastDetail = ""
+    private var lastInfoMain = "f/—   —   ISO —   EV —"
+    private var lastInfoSub = ""
+    private var lastBmp: Bitmap? = null
+    @Volatile
+    private var fps = 0.0
+    private var usbErrors = 0
 
     private val logLines = ArrayDeque<String>()
     private val selected = HashSet<String>()
@@ -210,18 +223,37 @@ class RemoteActivity : Activity() {
             showInfo(cam)
 
             var lastProps = System.currentTimeMillis()
+            var fpsStart = System.currentTimeMillis()
+            var fpsCount = 0
             var liveFails = 0
             var liveOkOnce = false
             while (running) {
                 val now = System.currentTimeMillis()
-                if (now - lastProps > 1000) {
-                    cam.refreshProps()
-                    lastProps = now
-                    showInfo(cam)
-                    receiveShots(cam)
+                if (now - lastProps > 1500) {
+                    try {
+                        cam.refreshProps()
+                        lastProps = now
+                        showInfo(cam)
+                        receiveShots(cam)
+                    } catch (e: PtpException) {
+                        lastProps = now
+                        log("USB (réglages) : ${e.message}")
+                        ptp.recover()
+                    }
                 }
 
-                val jpg = cam.liveView()
+                var jpg: ByteArray? = null
+                try {
+                    jpg = cam.liveView()
+                    usbErrors = 0
+                } catch (e: PtpException) {
+                    usbErrors++
+                    log("USB : ${e.message} (${usbErrors}/6)")
+                    if (usbErrors >= 6) throw e
+                    ptp.recover()
+                    Thread.sleep(300)
+                    continue
+                }
                 if (jpg != null) {
                     if (!liveOkOnce) {
                         liveOkOnce = true
@@ -229,6 +261,13 @@ class RemoteActivity : Activity() {
                     }
                     liveFails = 0
                     showFrame(jpg)
+                    fpsCount++
+                    val t = System.currentTimeMillis()
+                    if (t - fpsStart >= 2000) {
+                        fps = fpsCount * 1000.0 / (t - fpsStart)
+                        fpsCount = 0
+                        fpsStart = t
+                    }
                 } else {
                     liveFails++
                     if (liveFails == 1 || liveFails % 40 == 0) {
@@ -242,7 +281,6 @@ class RemoteActivity : Activity() {
                     }
                     Thread.sleep(400)
                 }
-                Thread.sleep(20)
             }
         } catch (e: NotRemoteModeException) {
             log("Le boîtier n'expose pas les commandes PC Remote")
@@ -287,7 +325,10 @@ class RemoteActivity : Activity() {
             null
         }
         ui {
-            if (bmp != null) liveImg.setImageBitmap(bmp)
+            if (bmp != null) {
+                lastBmp = bmp
+                liveImg.setImageBitmap(bmp)
+            }
             frameBusy.set(false)
         }
     }
@@ -302,8 +343,11 @@ class RemoteActivity : Activity() {
         val mem = cam.prop(0xD215)
         val lv = cam.prop(0xD221)
         val sub = "Batterie : ${bat ?: "—"}   ·   Mémoire : ${mem?.let { "0x" + java.lang.Long.toHexString(it) } ?: "—"}" +
-            "   ·   Live : ${lv ?: "—"}"
+            "   ·   Live : ${lv ?: "—"}" +
+            (if (fps > 0) "   ·   " + String.format(Locale.US, "%.1f", fps) + " i/s" else "")
         ui {
+            lastInfoMain = main
+            lastInfoSub = sub
             infoMain.text = main
             infoSub.text = sub
         }
@@ -352,6 +396,8 @@ class RemoteActivity : Activity() {
         importSelBtn.text = "Importer la sélection (${selected.size})"
         importSelBtn.alpha = if (selected.isEmpty()) 0.35f else 1f
         importAllBtn.alpha = if (total == 0) 0.35f else 1f
+        selectAllBtn.text = if (total > 0 && selected.size == total) "Tout désélectionner" else "Tout sélectionner"
+        selectAllBtn.alpha = if (total == 0) 0.35f else 1f
         deleteBtn.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -529,7 +575,141 @@ class RemoteActivity : Activity() {
 
     // ---------------------------------------------------------------- interface
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        buildUi()
+        setState(lastState, lastTitle, lastDetail)
+        infoMain.text = lastInfoMain
+        infoSub.text = lastInfoSub
+        lastBmp?.let { liveImg.setImageBitmap(it) }
+        logView.text = logLines.toList().takeLast(40).joinToString("\n")
+        refreshPending()
+        refreshHistory()
+    }
+
+    private fun isLandscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun createWidgets() {
+        dot = View(this)
+        statusTitle = label("", 17f, TEXT, bold = true)
+        statusDetail = label("", 13f, MUTED).apply { setPadding(0, dp(8), 0, 0) }
+        liveImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = rounded(0xFF000000.toInt(), 20)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
+                }
+            }
+        }
+        infoMain = label("f/—   —   ISO —   EV —", 18f, TEXT, bold = true).apply { gravity = Gravity.CENTER }
+        infoSub = label("", 12f, MUTED).apply { gravity = Gravity.CENTER }
+        pendingTitle = label("En attente d'import (0)", 17f, TEXT, bold = true)
+        pendingEmpty = label("Les photos prises avec le boîtier apparaîtront ici.", 14f, MUTED).apply {
+            background = rounded(CARD, 18)
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(24), dp(18), dp(24))
+        }
+        pendingBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        selectAllBtn = actionButton("Tout sélectionner", filled = false).apply {
+            setOnClickListener {
+                val names = allFiles().map { it.name }
+                if (names.isNotEmpty() && selected.size == names.size) selected.clear()
+                else selected.addAll(names)
+                refreshPending()
+            }
+        }
+        importSelBtn = actionButton("Importer la sélection (0)", filled = true).apply {
+            setOnClickListener {
+                if (selected.isEmpty()) {
+                    Toast.makeText(this@RemoteActivity, "Coche d'abord des photos", Toast.LENGTH_SHORT).show()
+                } else importFiles(selectedFiles())
+            }
+        }
+        importAllBtn = actionButton("Tout importer", filled = false).apply {
+            setOnClickListener { importFiles(allFiles()) }
+        }
+        deleteBtn = label("Supprimer la sélection", 13f, MUTED).apply {
+            gravity = Gravity.CENTER
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            setPadding(0, dp(14), 0, dp(4))
+            visibility = View.GONE
+            setOnClickListener { confirmDelete() }
+        }
+        historyView = label("", 13f, MUTED).apply {
+            background = rounded(CARD, 18)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        logView = label("", 11f, MUTED).apply {
+            typeface = Typeface.MONOSPACE
+            background = rounded(CARD, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+    }
+
+    private fun linkLabel(text: String, onClick: () -> Unit) = label(text, 13f, TEAL).apply {
+        paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+        setOnClickListener { onClick() }
+    }
+
     private fun buildUi() {
+        createWidgets()
+        if (isLandscape()) buildLandscape() else buildPortrait()
+        window.decorView.systemUiVisibility = if (isLandscape()) {
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        } else View.SYSTEM_UI_FLAG_VISIBLE
+        setState(State.IDLE, "Boîtier non connecté", "")
+    }
+
+    private fun buildLandscape() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(BG)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        // Gauche : moniteur plein format + réglages
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(8) })
+        statusTitle.textSize = 14f
+        head.addView(statusTitle)
+        statusDetail.visibility = View.GONE
+        head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        head.addView(linkLabel("Réessayer") { if (!running) connect() })
+        left.addView(head)
+        left.addView(liveImg, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = dp(6); bottomMargin = dp(6)
+        })
+        infoMain.textSize = 16f
+        left.addView(infoMain)
+        left.addView(infoSub)
+        root.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3f))
+
+        // Droite : liste d'attente + actions
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        right.addView(pendingTitle)
+        val sv = ScrollView(this).apply { overScrollMode = View.OVER_SCROLL_NEVER }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        list.addView(pendingEmpty, spaced(top = 8))
+        list.addView(pendingBox, spaced(top = 8))
+        sv.addView(list)
+        right.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        right.addView(selectAllBtn, spaced(top = 6, height = 44))
+        right.addView(importSelBtn, spaced(top = 6, height = 44))
+        right.addView(importAllBtn, spaced(top = 6, height = 44))
+        right.addView(deleteBtn, spaced(top = 0))
+        root.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2f).apply {
+            leftMargin = dp(14)
+        })
+        setContentView(root)
+    }
+
+    private fun buildPortrait() {
         val screen = ScrollView(this).apply {
             setBackgroundColor(BG)
             isFillViewport = true
@@ -545,9 +725,8 @@ class RemoteActivity : Activity() {
         )
 
         root.addView(label("Mode Remote", 24f, TEXT, bold = true))
-        root.addView(label("Moniteur, réglages et photos en attente", 13f, MUTED))
+        root.addView(label("Moniteur, réglages et photos en attente · tourne le téléphone pour le mode paysage", 13f, MUTED))
 
-        // Carte d'état
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(CARD, 22)
@@ -557,113 +736,38 @@ class RemoteActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        dot = View(this)
         row.addView(dot, LinearLayout.LayoutParams(dp(12), dp(12)).apply { rightMargin = dp(12) })
-        statusTitle = label("", 17f, TEXT, bold = true)
         row.addView(statusTitle)
         card.addView(row)
-        statusDetail = label("", 13f, MUTED).apply { setPadding(0, dp(8), 0, 0) }
         card.addView(statusDetail)
         val links = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        links.addView(
-            label("Réessayer la connexion", 13f, TEAL).apply {
-                setPadding(0, dp(12), dp(20), dp(4))
-                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-                setOnClickListener {
-                    if (!running) connect()
-                }
-            }
-        )
-        links.addView(
-            label("Copier le journal", 13f, TEAL).apply {
-                setPadding(0, dp(12), 0, dp(4))
-                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-                setOnClickListener { copyLog() }
-            }
-        )
+        links.addView(linkLabel("Réessayer la connexion") { if (!running) connect() }.apply {
+            setPadding(0, dp(12), dp(20), dp(4))
+        })
+        links.addView(linkLabel("Copier le journal") { copyLog() }.apply { setPadding(0, dp(12), 0, dp(4)) })
         card.addView(links)
         root.addView(card, spaced(top = 18))
 
-        // Moniteur
-        liveImg = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = rounded(0xFF000000.toInt(), 20)
-            clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
-                }
-            }
-        }
         root.addView(liveImg, spaced(top = 14, height = 230))
-
-        infoMain = label("f/—   —   ISO —   EV —", 18f, TEXT, bold = true).apply {
-            gravity = Gravity.CENTER
-        }
         root.addView(infoMain, spaced(top = 12))
-        infoSub = label("", 12f, MUTED).apply { gravity = Gravity.CENTER }
         root.addView(infoSub, spaced(top = 4))
 
-        // En attente d'import
-        pendingTitle = label("En attente d'import (0)", 17f, TEXT, bold = true)
         root.addView(pendingTitle, spaced(top = 26))
-        pendingEmpty = label("Les photos prises avec le boîtier apparaîtront ici.", 14f, MUTED).apply {
-            background = rounded(CARD, 18)
-            gravity = Gravity.CENTER
-            setPadding(dp(18), dp(24), dp(18), dp(24))
-        }
         root.addView(pendingEmpty, spaced(top = 10))
-        pendingBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(pendingBox, spaced(top = 10))
-
-        importSelBtn = actionButton("Importer la sélection (0)", filled = true).apply {
-            setOnClickListener {
-                if (selected.isEmpty()) {
-                    Toast.makeText(this@RemoteActivity, "Coche d'abord des photos", Toast.LENGTH_SHORT).show()
-                } else importFiles(selectedFiles())
-            }
-        }
+        root.addView(selectAllBtn, spaced(top = 8, height = 52))
         root.addView(importSelBtn, spaced(top = 8, height = 52))
-        importAllBtn = actionButton("Tout importer", filled = false).apply {
-            setOnClickListener { importFiles(allFiles()) }
-        }
         root.addView(importAllBtn, spaced(top = 8, height = 52))
-        deleteBtn = label("Supprimer la sélection", 13f, MUTED).apply {
-            gravity = Gravity.CENTER
-            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-            setPadding(0, dp(14), 0, dp(4))
-            visibility = View.GONE
-            setOnClickListener { confirmDelete() }
-        }
         root.addView(deleteBtn, spaced(top = 4))
 
-        // Historique
         root.addView(label("Historique des imports", 17f, TEXT, bold = true), spaced(top = 26))
-        historyView = label("", 13f, MUTED).apply {
-            background = rounded(CARD, 18)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
         root.addView(historyView, spaced(top = 10))
 
-        // Journal technique
         root.addView(label("Journal technique", 17f, TEXT, bold = true), spaced(top = 26))
-        root.addView(
-            label("Copier le journal", 13f, TEAL).apply {
-                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-                setPadding(0, dp(6), 0, dp(6))
-                setOnClickListener { copyLog() }
-            },
-            spaced(top = 2)
-        )
-        logView = label("", 11f, MUTED).apply {
-            typeface = Typeface.MONOSPACE
-            background = rounded(CARD, 14)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
+        root.addView(linkLabel("Copier le journal") { copyLog() }.apply { setPadding(0, dp(6), 0, dp(6)) }, spaced(top = 2))
         root.addView(logView, spaced(top = 6))
 
         setContentView(screen)
-        setState(State.IDLE, "Boîtier non connecté", "")
     }
 
     private fun confirmDelete() {
@@ -720,6 +824,7 @@ class RemoteActivity : Activity() {
     }
 
     private fun setState(state: State, title: String, detail: String) = ui {
+        lastState = state; lastTitle = title; lastDetail = detail
         dot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(state.color)

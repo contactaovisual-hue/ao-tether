@@ -86,13 +86,24 @@ class PtpUsb(
     private var epOut: UsbEndpoint? = null
     private var tid = 0
     private var sessionOpen = false
-    private val readBuf = ByteArray(16384)
+    private val readBuf = ByteArray(65536)
 
     private fun clearHalt(c: UsbDeviceConnection, ep: UsbEndpoint?) {
         if (ep == null) return
         // CLEAR_FEATURE(ENDPOINT_HALT) sur l'endpoint
         val r = c.controlTransfer(0x02, 0x01, 0, ep.address, null, 0, 1000)
         log("clearHalt 0x${Integer.toHexString(ep.address)} : $r")
+    }
+
+    /** Reprise après un échange interrompu : débloque les endpoints et vide ce qui traîne. */
+    fun recover() {
+        val c = conn ?: return
+        clearHalt(c, epIn)
+        clearHalt(c, epOut)
+        val buf = ByteArray(65536)
+        var n = 0
+        while (n < 8 && c.bulkTransfer(epIn, buf, buf.size, 150) > 0) n++
+        log("Reprise USB ($n paquets vidés)")
     }
 
     fun open() {
@@ -438,7 +449,22 @@ class SonyCamera(private val ptp: PtpUsb, private val log: (String) -> Unit) {
 
     // ------------------------------------------------------------ live view et photos
 
+    private var liveDirect = true
+
     fun liveView(): ByteArray? {
+        // Chemin rapide : un seul échange USB par image (sans GetObjectInfo).
+        if (liveDirect) {
+            val r = ptp.transaction(0x1009, intArrayOf(hLive), timeout = 3000)
+            val d = r.data
+            if (r.ok && d != null) {
+                lastLiveCode = 0x2001
+                val j = extractJpeg(d)
+                if (j != null) return j
+            }
+            lastLiveCode = r.code
+            liveDirect = false
+            log("Live view : chemin rapide refusé (0x${Integer.toHexString(r.code)}), retour au mode classique")
+        }
         val oi = ptp.transaction(0x1008, intArrayOf(hLive), timeout = 3000)
         if (!oi.ok) {
             lastLiveCode = oi.code
